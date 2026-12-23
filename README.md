@@ -1,5 +1,76 @@
 # inplace-research-translator
 
+**Translate foreign-language research-report PDFs into Chinese in place — the layout stays intact, and foreign-language text inside figures can be translated too.**
+
+An English (or Japanese, German, or other foreign-language) research report is read block by block and written back in Chinese, block by block. Positions, type scale, charts, colour blocks, page numbers and footnotes all stay where they were — the output is a Chinese PDF in the same layout as the original. Nothing is re-laid-out or dropped, and it is not a bilingual side-by-side edition.
+
+## What it does
+
+- Handles typical research-report layouts: multi-column pages, sidebars, tinted pull-quote blocks, chart labels, running headers and footers, superscript footnote markers, references
+- A sentence split by the layout (bottom of the left column → top of the right, bottom of one page → top of the next) is handled as a "chain": translated as one sentence, then cut back at the original break
+- **Typeface family and weight follow the original**: a Light body text stays Light, a serif title stays serif; the original hierarchy of emphasis is preserved
+- Hanging indents for bullets, superscript footnote markers (`<sup>`), italics (synthetic slant)
+- Two checks before delivery: `verify_layout.py` (layout) and `check_seams.py` (column / page-break seams)
+
+## What it doesn't do
+
+- Scanned or image-only PDFs (no text layer; requires OCR, which this skill does not include)
+- Bilingual side-by-side editions, executive summaries — the output is a Chinese-only in-place edition
+
+## Install
+
+You need Python 3.11 / 3.12 (64-bit), `pymupdf` (<2) and `fonttools`, plus two Noto variable fonts downloaded into `assets/fonts/`. Three steps:
+
+```bash
+python -m pip install pymupdf fonttools
+# download the fonts — see INSTALL.md, section 4
+python scripts/selftest.py     # the last line should read ALL OK
+```
+
+Full instructions — including where to put the skill for different hosts, and the font download links — are in **[INSTALL.md](INSTALL.md)**.
+
+## Usage
+
+Send the PDF to your agent and say:
+
+> Translate this PDF into Chinese paragraph by paragraph, keep the original layout and positions, and output a Chinese PDF.
+
+The agent follows the five steps in `SKILL.md`: `extract_pdf.py` → `build_spec.py` → write `zh.json` → `render_inplace.py` → `verify_layout.py` / `check_seams.py`.
+
+For a first run, try a short 2–3 page report; once it looks right, move on to longer documents.
+
+## Repository layout
+
+```
+inplace-research-translator/
+├── SKILL.md              ← the skill itself (this is what the agent reads)
+├── INSTALL.md            ← installation guide
+├── README.md             ← this file
+├── CHANGELOG.md          ← release notes
+├── LICENSE               ← MIT
+├── requirements.txt
+├── references/
+│   └── terminology-gov.md   ← government / policy terminology glossary
+├── scripts/              ← extraction / layout spec / in-place rendering / layout check / seam check / self-test
+└── examples/             ← a one-page sample to verify the install
+```
+
+Fonts (`assets/fonts/`, not committed) and virtual environments are excluded via `.gitignore`.
+
+## Known limitations
+
+- Give the result a human look before delivery: scanned files are not supported; special layouts such as very large outlined titles, complex chart axes or table-of-contents pages may need manual coordinate tweaks in `spec.json`.
+- When you try a new layout from an unfamiliar institution, test 2–3 pages first.
+- If font names are missing or garbled (Type3 subsets and the like), the renderer falls back to role-based fonts and logs `字族回落 N 条` (N blocks fell back).
+
+## License
+
+[MIT](LICENSE) © 2026 Yili Wu.
+
+The Noto fonts are licensed under the SIL Open Font License 1.1 and are not included in this repository; download them as described in `INSTALL.md`.
+
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+
 **把外文研报 PDF 就地译成中文，版式不动，图片内的外文也可翻译为中文。**
 
 英文（或日、德等外文）的研究报告，逐块读原文、逐块写回中文。位置、字号层级、图表、色块、页码、脚注都不动——产出一份和原件同版式的中文 PDF。不重排、不删段，也不是中英对照稿。
