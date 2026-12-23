@@ -1,0 +1,16 @@
+# 运行时产物
+__pycache__/
+*.pyc
+_selftest/
+_demo/
+_中间件/
+翻译产出/
+
+# 字体不入库（约 43MB，按 INSTALL.md 第 4 节下载）
+assets/fonts/
+
+# 环境
+.venv/
+venv/
+.DS_Store
+Thumbs.db

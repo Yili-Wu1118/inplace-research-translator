@@ -1,0 +1,13 @@
+# inplace-research-translator 依赖
+# 推荐 Python 3.11 / 3.12（64 位）；3.13+ 多数情况可用。
+#
+# 安装：
+#   python -m pip install pymupdf fonttools
+# 国内镜像：
+#   python -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple pymupdf fonttools
+#
+# 注意：不要装到 PyMuPDF 2.x —— 它会连带 onnxruntime / numpy / pymupdf-layout
+# 等 60MB+ 的依赖（本技能只用基础渲染能力）。本技能在 pymupdf 1.25.5 上验证。
+
+pymupdf>=1.24,<2
+fonttools>=4.40
