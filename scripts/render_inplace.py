@@ -107,8 +107,123 @@ def weight_of(name):
     return None
 
 
+def _font_descriptor(doc, xref):
+    """读 /FontDescriptor，返回 (FontFamily, FontName, FontWeight) 或 None。
+
+    Type3 子集字体的 span["font"] 只有 "Type3 (15 0 R)"，看不出 Sans/Serif；
+    但字体对象仍带着 /FontDescriptor，里面的 FontFamily / FontName / FontWeight
+    就是字族与字重的线索。
+    """
+    try:
+        obj = doc.xref_object(xref, compressed=True)
+        m = re.search(r"/FontDescriptor\s+(\d+)\s+0\s+R", obj)
+        if not m:
+            return None
+        fd = doc.xref_object(int(m.group(1)), compressed=True)
+        fam = re.search(r"/FontFamily\s*\(([^)]*)\)", fd)
+        nm = re.search(r"/FontName\s*/([^\s/<>]+)", fd)
+        wt = re.search(r"/FontWeight\s+(\d+)", fd)
+        return (fam.group(1) if fam else "",
+                nm.group(1) if nm else "",
+                int(wt.group(1)) if wt else None)
+    except Exception:
+        return None
+
+
+def _family_hints(doc):
+    """同族互推：SabonLTPro-Roman 能认成 serif，那么 FontFamily=Sabon LT Pro 这一族都算 serif。"""
+    hints, seen = {}, set()
+    for page in doc:
+        try:
+            fonts = page.get_fonts(full=True)
+        except Exception:
+            continue
+        for f in fonts:
+            xref = f[0]
+            if xref in seen:
+                continue
+            seen.add(xref)
+            d = _font_descriptor(doc, xref)
+            if not d:
+                continue
+            famname, fname, _ = d
+            fam = family_of(fname) or family_of(famname)
+            if fam and famname:
+                hints.setdefault(famname, fam)
+    return hints
+
+
+def _type3_width_hints(doc, page):
+    """PyMuPDF 1.25.x 的 Type3 span 字体名统一是 "Unnamed-T3"，看不出 xref。
+
+    这时用字宽指纹：拿每个候选 Type3 字体的 /Widths，按 trace 里的字符 gid 算一遍理论宽度，
+    与实际 bbox 宽度比，误差最小且同为 serif（或同为 sans）的那一族的字族可用。
+    字重分不清（同族的 regular/bold 宽度常常完全一样），所以只返回字族。
+    返回 {(x0,y0,x1,y1)取整: fam 或 None}，按 span bbox 取用。
+    """
+    try:
+        fonts = [f for f in page.get_fonts(full=True) if f[2] == "Type3"]
+    except Exception:
+        return {}
+    if not fonts:
+        return {}
+
+    widths = {}
+    for f in fonts:
+        s = doc.xref_get_key(f[0], "Widths")[1]
+        if not isinstance(s, str):
+            continue
+        w = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", s)]
+        if w:
+            widths[f[0]] = w
+    if not widths:
+        return {}
+
+    hints = _family_hints(doc)
+    fams = {}
+    for x in widths:
+        d = _font_descriptor(doc, x)
+        fam = None
+        if d:
+            fam = family_of(d[1]) or family_of(d[0]) or hints.get(d[0])
+        fams[x] = fam
+
+    out = []
+    for t in page.get_texttrace():   # 这里返回 [(bbox, fam)]，用中心点落区匹配（get_text 的 bbox 与 trace 有 0.1pt 级差异）
+        if t.get("font") != "Unnamed-T3":
+            continue
+        bw = t["bbox"][2] - t["bbox"][0]
+        if bw <= 0 or not t.get("chars"):
+            continue
+        gids = [c[1] for c in t["chars"]]
+        errs = {}
+        for x, w in widths.items():
+            if any(g >= len(w) for g in gids):
+                continue
+            calc = sum(w[g] for g in gids) * t["size"] / 1000.0
+            errs[x] = abs(calc - bw) / bw
+        if not errs:
+            continue
+        m = min(errs.values())
+        near = {fams[x] for x, e in errs.items() if e <= m + 0.02}   # 2 个百分点内的都算候选
+        near.discard(None)
+        fam = next(iter(near)) if len(near) == 1 else None
+        out.append((tuple(t["bbox"]), fam))
+    return out
+
+
+def _width_hint_for(hints, bbox):
+    """在 [(bbox, fam)] 里找中心点落在 bbox 内的那条提示。"""
+    cx, cy = (bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0
+    for tb, fam in hints:
+        if tb[0] - 1 <= cx <= tb[2] + 1 and tb[1] - 1 <= cy <= tb[3] + 1:
+            return fam
+    return None
+
+
 def face_key(fam, wght):
-    return "%s%d" % (fam[0], int(wght))     # s400 / r700
+    # 注意 "sans" 和 "serif" 首字母都是 s，不能取 fam[0]（会让同字重的两款字形互相覆盖）
+    return "%s%d" % ("s" if fam == "sans" else "r", int(wght))     # s400 / r700
 
 
 # ------------------------------------------------------------------ 字体
@@ -127,7 +242,18 @@ def instance_face(src, dst, wght):
     font = TTFont(src)
     if "fvar" in font:
         from fontTools.varLib.instancer import instantiateVariableFont
-        instantiateVariableFont(font, {"wght": wght}, inplace=True, updateFontNames=True)
+        try:
+            instantiateVariableFont(font, {"wght": wght}, inplace=True, updateFontNames=True)
+        except ValueError:
+            # 这款可变字体没有该字重的命名实例（Noto Sans SC 只有 100/300/350/400/500/700/900，
+            # 没有 600/800）：重来一遍，取最接近的命名实例，保证字形与字体名一致。
+            avail = [int(i.coordinates["wght"]) for i in font["fvar"].instances
+                     if "wght" in i.coordinates]
+            if not avail:
+                raise
+            near = min(avail, key=lambda v: (abs(v - wght), v))
+            font = TTFont(src)
+            instantiateVariableFont(font, {"wght": near}, inplace=True, updateFontNames=True)
         font.save(dst)
     else:
         if src.lower().endswith(".ttc"):
@@ -387,7 +513,35 @@ def main() -> int:
             if o:
                 x["origin"] = o
     # 字族 / 字重：默认跟原文走（--font-map source），认不出时回落「按角色」的旧映射
-    fallback_fam = fallback_w = 0
+    fallback_fam = fallback_w = desc_hits = 0
+    desc_cache = {}
+    fam_hints = [None]
+    t3_hints = {}
+
+    def descriptor_face(fontname):
+        """字体名认不出时，从 /FontDescriptor 补认字族与字重。 -> (fam, wght) / (None, None)"""
+        m = re.search(r"\((\d+)\s+0\s+R\)", fontname or "")
+        if not m:
+            return None, None
+        xref = int(m.group(1))
+        if xref in desc_cache:
+            return desc_cache[xref]
+        fam = wght = None
+        d = _font_descriptor(doc, xref)
+        if d:
+            famname, fname, wt = d
+            fam = family_of(fname) or family_of(famname)
+            if fam is None:
+                if fam_hints[0] is None:
+                    fam_hints[0] = _family_hints(doc)
+                fam = fam_hints[0].get(famname)
+            if wt is not None and 1 <= wt <= 900:
+                wght = int(wt)
+            else:
+                wght = weight_of(fname)
+        desc_cache[xref] = (fam, wght)
+        return desc_cache[xref]
+
     for x in todo:
         fam = wght = None
         if args.font_map == "source":
@@ -398,6 +552,23 @@ def main() -> int:
                     tally[s["font"]] = tally.get(s["font"], 0) + len(s["text"].strip())
                 name = max(tally.items(), key=lambda kv: kv[1])[0]
                 fam, wght = family_of(name), weight_of(name)
+                if fam is None and name == "Unnamed-T3":
+                    # PyMuPDF 1.25.x：Type3 span 名统一为 Unnamed-T3，用字宽指纹判字族
+                    if x["page"] not in t3_hints:
+                        t3_hints[x["page"]] = _type3_width_hints(doc, doc[x["page"] - 1])
+                    hh = t3_hints[x["page"]]
+                    for s in sorted(sp, key=lambda s: -len(s["text"].strip())):
+                        hfam = _width_hint_for(hh, s["bbox"])
+                        if hfam:
+                            fam = hfam
+                            desc_hits += 1
+                            break
+                if not fam or not wght:
+                    dfam, dwght = descriptor_face(name)
+                    if dfam or dwght:
+                        desc_hits += 1
+                    fam = fam or dfam
+                    wght = wght or dwght
         role = STYLE.get(x["kind"], STYLE["body"])[0]
         if not fam:
             fam = "serif" if role.startswith("serif") else "sans"
@@ -423,8 +594,9 @@ def main() -> int:
         files[key] = sub
         FONTS[key] = fitz.Font(fontfile=sub)
     if args.font_map == "source":
-        print("字体映射：跟原文走（字族回落 %d 条、字重回落 %d 条）；实例化 %d 个字号档"
-              % (fallback_fam, fallback_w, len(files)))
+        extra = ("，其中从 FontDescriptor 补认 %d 条" % desc_hits) if desc_hits else ""
+        print("字体映射：跟原文走（字族回落 %d 条、字重回落 %d 条%s）；实例化 %d 个字号档"
+              % (fallback_fam, fallback_w, extra, len(files)))
 
     # 没给中文页脚就不动页脚
     if not args.footer_zh:
