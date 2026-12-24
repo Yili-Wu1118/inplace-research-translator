@@ -1,5 +1,18 @@
 # 更新记录 / CHANGELOG
 
+## v1.1.3 — 2026-12（Type3 字族识别；不要照抄原文的折行）
+
+### 字体
+
+- 从 Type3 字体的 `/FontDescriptor` 读 `/FontFamily`、`/FontName`、`/FontWeight`，补认字族与字重；
+  PyMuPDF 1.25.x 的 span 名为 `Unnamed-T3` 时，用 `/Widths` 字宽指纹判断 sans / serif。
+- 修 `face_key()` 用家族首字母做键的冲突（sans 与 serif 都是 s，同字重两族互相覆盖）。
+- 可变字体没有的命名字重（如 800）取最近的已有实例。
+
+### 提示词
+
+- SKILL.md 写法约束新增第 18 条：不要照原文的折行位置插 `<br/>`，段落内换行交给渲染器。
+
 ## v1.1.2 — 2026-12（首个公开版本）
 
 `inplace-research-translator` 的第一个公开版本，版本号承接内部版 v1.1.2。
